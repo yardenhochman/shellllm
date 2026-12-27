@@ -1,0 +1,22 @@
+# Ctrl-G / ?? / unknown commands: Haiku through the Claude subscription. It sees
+# only the request (or the failed command), OS and tools. Falls back to local.
+[[tier]]
+backend = "claude-cli"
+model = "claude-haiku-5-5"
+effort = "low"
+context = "minimal"
+
+# While typing, and the menu: local, sees everything.
+[[tier]]
+backend = "openai-compat"
+base_url = "http://127.0.0.1:8092"
+model = "gemma-4-e4b"
+temperature = 0.0
+max_tokens = 256
+examples = 6
+
+[router]
+max_total_ms = 12000
+
+[context]
+hints = ["use sudo when the command needs root (installing packages, system services)", "the GPU is NVIDIA (nvidia-smi)"]

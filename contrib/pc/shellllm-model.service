@@ -1,0 +1,11 @@
+[Unit]
+Description=Local model for shellllm command suggestions (frees the GPU after 15 idle minutes)
+
+[Service]
+ExecStart=%h/.local/opt/llama.cpp/current/llama-server -m %h/.local/share/llm-models/gemma-4-E4B_q4_0-it.gguf --host 127.0.0.1 --port 8092 -ngl 99 -c 6144 -np 1 --reasoning off --sleep-idle-seconds 900 --cache-ram 512
+Restart=on-failure
+RestartSec=10
+MemoryMax=8G
+
+[Install]
+WantedBy=default.target
