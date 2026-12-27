@@ -426,15 +426,19 @@ Needs ble.sh and a terminal with OSC 8 links. A program can print such a link it
 **List.** `line-pre-redraw` notes a changed `BUFFER` and starts one `zselect` timer on a pipe that `zle -F` watches; it
 fires 300 ms after the last change and starts the client the same way. A newer text kills the older client. The list is
 the explanation text of a completion widget (`compadd -x`), which is the only way to draw colours below the line without
-touching `BUFFER` or `POSTDISPLAY`; `zle -R` must follow it. The number keys are bound only while there are candidates,
+touching `BUFFER` or `POSTDISPLAY`; `zle -R` must follow it. It is not drawn where the line and the list may not fit the screen together. The number keys are bound only while there are candidates,
 so Alt-digit stays a count otherwise.
 
 zsh-autosuggestions keeps the number of its last pipe after closing it and closes that number again later. If our pipe
 got the same number it would be closed under us, so ours is moved off it, and a timer that is long overdue is replaced.
 
 **Copy.** Herdr and tmux already keep the output in memory, and a second pty would hide the shell's processes from
-them. There the link names the pane (`shellllm-copy:<herdr|tmux>/<session|socket>/<pane>/<n>?code=&cwd=&cmd=`) and
-`shellllm copy` reads the pane back (`pane.rs`), from the prompt line with the command to the link's own line.
+them. There the link names the pane (`shellllm-copy:<herdr|tmux>/<session|socket>/<pane>/<id>?key=&code=&cwd=&cmd=`) and
+`shellllm copy` reads the pane back (`pane.rs`), from the prompt line with the command to the link's own line. The id is
+the time, so a shell inside the shell never repeats one. `key` is a random value in the state directory: a link that
+remote output or a file prints lacks it and is refused, as it could name a hostile tmux socket.
+Finding the prompt line is a guess from the text: output with a line that looks like a prompt with the same command is
+cut there. After a line zsh cannot parse, Alt-e still copies the failure before it.
 Elsewhere zsh sends the same marks to `shellllm term` as bash. Alt-e copies the last failure without a click.
 
 **macOS.** `man` sections are given as `-S 1:8`, `whatis` is replaced by the page's NAME section, the directory of a

@@ -1,19 +1,20 @@
 //! Failed commands in a pane of Herdr or tmux: these keep the output in memory
 //! already, so no second pty is needed around the shell. The link carries the
-//! rest: `shellllm-copy:<herdr|tmux>/<session|socket>/<pane>/<n>?code=&cwd=&cmd=`,
-//! percent-encoded, and its own text ends in `#<n>`. See docs/DESIGN.md §16.
+//! rest: `shellllm-copy:<herdr|tmux>/<session|socket>/<pane>/<id>?key=&code=&cwd=&cmd=`,
+//! percent-encoded, and its own text ends in `#<id>`. `end=` is the last part of a
+//! command too long for the link. `key` is what a program that prints such a link
+//! does not have. See docs/DESIGN.md §16.
 
 use std::io;
 use std::process::{Command, Stdio};
 
-use crate::term::Failure;
+use crate::paths;
+use crate::term::{Failure, without_eol_mark};
 
 const LINES: &str = "3000";
 const LINES_BACK: &str = "-3000";
-/// The shell cuts longer commands off in the link.
-const COMMAND_MAX: usize = 500;
-/// Rows one command line may take in the pane.
-const ROWS_MAX: usize = 40;
+/// Longest prompt before a command, in bytes and without spaces.
+const PROMPT_MAX: usize = 400;
 const LABEL: &str = "⧉ copy for AI #";
 
 fn decode(s: &str) -> String {
@@ -37,7 +38,9 @@ pub fn fetch(link: &str) -> Option<io::Result<Failure>> {
     let [kind, place, pane, id] = parts.as_slice() else {
         return None;
     };
-    let id: u64 = id.parse().ok()?;
+    if !is_id(id.as_bytes()) {
+        return None;
+    }
     // Both become arguments of a program.
     let safe = |s: &str| !s.is_empty() && !s.starts_with('-') && !s.contains(char::is_control);
     if !safe(place) || !safe(pane) {
@@ -77,12 +80,20 @@ pub fn fetch(link: &str) -> Option<io::Result<Failure>> {
             .map(|(_, v)| decode(v))
             .unwrap_or_default()
     };
-    let command = field("cmd");
+    let mut command = field("cmd");
+    let end = field("end");
+    let key = std::fs::read_to_string(paths::state_dir().join("link-key")).unwrap_or_default();
+    if key.trim().len() < 32 || field("key") != key.trim() {
+        return Some(Err(io::Error::other("that link is not from this shell")));
+    }
     Some(read(&argv).and_then(|text| {
-        let output = output_of(&text, id, &command)
+        let output = output_of(&text, id, &command, &end)
             .ok_or_else(|| io::Error::other("that error is no longer in the pane"))?;
+        if !end.is_empty() {
+            command.push_str(" …");
+        }
         Ok(Failure {
-            id,
+            id: 0,
             code: field("code").parse().unwrap_or(0),
             cwd: field("cwd"),
             command,
@@ -108,51 +119,111 @@ fn read(argv: &[&str]) -> io::Result<String> {
 }
 
 /// The lines between the prompt that holds `command` and the link's own line.
-fn output_of(text: &str, id: u64, command: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+/// `end`: the last characters of a command that is cut off, else empty.
+fn output_of(text: &str, id: &str, command: &str, end: &str) -> Option<String> {
+    let mut lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let own = format!("{LABEL}{id}");
-    let end = lines.iter().rposition(|l| *l == own)?;
+    let last = lines.iter().rposition(|l| l.ends_with(&own))?;
+    // After an unfinished line the pane joins the link to it.
+    let unfinished = without_eol_mark(lines[last].strip_suffix(&own)?);
+    lines.truncate(last);
+    if !unfinished.is_empty() {
+        lines.push(unfinished);
+    }
     // Not past the failure before this one.
-    let from = lines[..end]
-        .iter()
-        .rposition(|l| l.starts_with(LABEL))
-        .map_or(0, |i| i + 1);
-    let first = command.lines().next().unwrap_or_default().trim();
-    let cut = command.chars().count() >= COMMAND_MAX;
-    // The command after a prompt, and at most a right prompt after it.
-    let typed = |l: &str, strict: bool| {
-        l.match_indices(first).any(|(i, _)| {
-            let after = &l[i + first.len()..];
-            let before = l[..i].trim_end();
-            (cut || after.is_empty() || after.starts_with("  "))
-                // `tool: command` is a message about it.
-                && !(strict && before.ends_with(|c: char| c.is_alphanumeric() || ":,'\"".contains(c)))
-        })
-    };
-    let find = |strict| {
-        (from..end)
-            .rev()
-            .find(|i| !first.is_empty() && typed(lines[*i], strict))
-            .map(|i| i + 1)
-    };
-    // The shell's editor breaks a command wider than the pane into rows itself.
-    // Spaces at the breaks are lost, so none are compared.
+    let from = lines.iter().rposition(|l| is_mark(l)).map_or(0, |i| i + 1);
+    let lines = &lines[from..];
+    let start = after_command(lines, command, end).unwrap_or(0); // 0: scrolled away
+    Some(lines[start..].join("\n").trim_matches('\n').to_string())
+}
+
+fn is_mark(line: &str) -> bool {
+    line.rsplit_once(LABEL)
+        .is_some_and(|(_, id)| is_id(id.as_bytes()))
+}
+
+fn is_id(id: &[u8]) -> bool {
+    id.len() == 4
+        && id
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+}
+
+/// The first line after the last place where `command` was typed.
+fn after_command(lines: &[&str], command: &str, end: &str) -> Option<usize> {
+    // The shell's editor breaks what is wider than the pane into rows itself, and
+    // shows a tab as spaces. Spaces at the breaks are lost, so none are compared.
     let bare = |s: &str| s.split_whitespace().collect::<String>();
-    let wanted = bare(first);
-    let find_rows = || {
-        (from..end).rev().find_map(|i| {
-            let mut rows = bare(lines[i]);
-            (i + 1..end.min(i + ROWS_MAX)).find_map(|j| {
-                rows.push_str(&bare(lines[j]));
-                (!wanted.is_empty() && rows.ends_with(&wanted)).then_some(j + 1)
-            })
+    let rows: Vec<String> = lines.iter().map(|l| bare(l)).collect();
+    // The row after the one, from `at` on, that completes `piece`.
+    let ends = |at: usize, piece: &str| {
+        let mut seen = String::new();
+        rows[at..].iter().enumerate().find_map(|(n, r)| {
+            (n == 0 || seen.len() < piece.len() + PROMPT_MAX).then(|| seen.push_str(r))?;
+            seen.ends_with(piece).then_some(at + n + 1)
         })
     };
-    let start = match find(true).or_else(find_rows).or_else(|| find(false)) {
-        Some(i) => (i + command.lines().count() - 1).min(end),
-        None => from, // scrolled away by its own output
+    let first = command.lines().next().unwrap_or_default().trim();
+    let wanted = bare(first);
+    if wanted.is_empty() {
+        return None;
+    }
+    let cut = !end.is_empty();
+    // `tool: command` is a message about it, `cd x && command` a program's echo.
+    let prompt =
+        |before: &str| !before.ends_with(|c: char| c.is_alphanumeric() || ":,'\"&|;+".contains(c));
+    // On one row: after a prompt, and at most a right prompt after it.
+    let one = |i: usize, strict: bool| {
+        let found = lines[i].match_indices(first).any(|(at, _)| {
+            let after = &lines[i][at + first.len()..];
+            (after.is_empty() || after.starts_with("  "))
+                && !(strict && !prompt(lines[i][..at].trim_end()))
+        });
+        found.then_some(i + 1)
     };
-    Some(lines[start..end].join("\n").trim_matches('\n').to_string())
+    // On more rows, the first of which has the prompt and the start.
+    let more = |i: usize| {
+        let mut seen = rows[i].clone();
+        for j in i..rows.len() {
+            if j > i {
+                seen.push_str(&rows[j]);
+            }
+            let at = if cut {
+                seen.find(&wanted)
+            } else {
+                seen.strip_suffix(wanted.as_str()).map(str::len)
+            };
+            if let Some(at) = at {
+                return (at < rows[i].len() && prompt(&seen[..at])).then_some(j + 1);
+            }
+            if seen.len() > wanted.len() + PROMPT_MAX {
+                break;
+            }
+        }
+        None
+    };
+    let whole = !cut || command.contains('\n');
+    let last = |f: &dyn Fn(usize) -> Option<usize>| (0..lines.len()).rev().find_map(f);
+    let mut at = last(&|i| if whole { one(i, true) } else { None })
+        .or_else(|| last(&more))
+        .or_else(|| last(&|i| one(i, false)))?;
+    // The other lines, with or without a prompt of their own.
+    let mut others: Vec<&str> = command.lines().skip(1).collect();
+    if cut {
+        // Its last piece may begin on the row where the first one stopped.
+        others.pop();
+        for l in others {
+            at = ends(at, &bare(l)).unwrap_or(at + 1).min(rows.len());
+        }
+        let tail = bare(end.lines().last().unwrap_or_default());
+        return ends(at.saturating_sub(1), &tail).or(Some(at));
+    }
+    for l in others {
+        at = ends(at.min(rows.len()), &bare(l))
+            .unwrap_or(at + 1)
+            .min(rows.len());
+    }
+    Some(at)
 }
 
 #[cfg(test)]
@@ -162,7 +233,7 @@ mod tests {
     const PANE: &str = "\
 ~ > ls /old
 ls: /old: No such file or directory
-⧉ copy for AI #3
+⧉ copy for AI #0003
 
 ~ > echo fine
 fine
@@ -171,40 +242,62 @@ sh: make all
 partial
 make: make all
 make: *** failed
-⧉ copy for AI #5
+⧉ copy for AI #0005
 ~ > for i in 1
 for> do false; done
-⧉ copy for AI #6
+⧉ copy for AI #0006
 ~ > ";
 
     #[test]
     fn output_is_what_that_command_printed() {
-        let o = |n, c| output_of(PANE, n, c);
+        let o = |n, c| output_of(PANE, n, c, "");
         assert_eq!(
-            o(3, "ls /old").as_deref(),
+            o("0003", "ls /old").as_deref(),
             Some("ls: /old: No such file or directory")
         );
         assert_eq!(
-            o(5, "make all").as_deref(),
+            o("0005", "make all").as_deref(),
             Some("sh: make all\npartial\nmake: make all\nmake: *** failed")
         );
-        assert_eq!(o(6, "for i in 1\ndo false; done").as_deref(), Some(""));
-        assert_eq!(o(4, "ls"), None);
+        assert_eq!(o("0006", "for i in 1\ndo false; done").as_deref(), Some(""));
+        assert_eq!(o("0004", "ls"), None);
     }
 
     #[test]
     fn a_command_that_scrolled_away_keeps_the_rest() {
         assert_eq!(
-            output_of("line 8\nline 9\n⧉ copy for AI #1\n", 1, "seq 9").as_deref(),
+            output_of("line 8\nline 9\n⧉ copy for AI #0001\n", "0001", "seq 9", "").as_deref(),
             Some("line 8\nline 9")
         );
     }
 
     #[test]
     fn a_command_wider_than_the_pane() {
-        let pane = "~ > ls /some/where\n/very/far --with\nmore words\nls: no such file\n⧉ copy for AI #1\n";
+        let pane = "~ > ls /some/where\n/very/far --with\nmore words\nls: no such file\n⧉ copy for AI #0001\n";
         let c = "ls /some/where/very/far --with more words";
-        assert_eq!(output_of(pane, 1, c).as_deref(), Some("ls: no such file"));
+        assert_eq!(
+            output_of(pane, "0001", c, "").as_deref(),
+            Some("ls: no such file")
+        );
+    }
+
+    #[test]
+    fn output_that_looks_like_a_prompt_or_a_mark() {
+        let pane =
+            "~ > make\nfirst\ncd sub && make\n⧉ copy for AI #99\nlast%   ⧉ copy for AI #0A1Z\n";
+        assert_eq!(
+            output_of(pane, "0A1Z", "make", "").as_deref(),
+            Some("first\ncd sub && make\n⧉ copy for AI #99\nlast")
+        );
+    }
+
+    #[test]
+    fn a_command_cut_off_in_the_link() {
+        let pane = "~ > print aaa b\nbb ccc ddd e\nee\nout ee\n⧉ copy for AI #0001\n";
+        assert_eq!(
+            output_of(pane, "0001", "print aaa bb", "ddd eee").as_deref(),
+            Some("out ee")
+        );
     }
 
     #[test]
@@ -212,11 +305,11 @@ for> do false; done
         assert_eq!(decode("a%20%D7%A9%zz%"), "a ש%zz%");
         for bad in [
             "12/3",
-            "sh/a/b/1?cmd=x",
-            "tmux/-x/%251/1?cmd=x",
+            "sh/a/b/0001?cmd=x",
+            "tmux/-x/%251/0001?cmd=x",
             "tmux/s/%251/x?cmd=x",
-            "herdr/a/b/c/1?cmd=x",
-            "herdr/a/-b/1?",
+            "herdr/a/b/c/0001?cmd=x",
+            "herdr/a/-b/0001?",
         ] {
             assert!(fetch(bad).is_none(), "{bad}");
         }

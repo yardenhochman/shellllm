@@ -11,11 +11,15 @@ Usage: uv run tests/shell/zsh_copy.py path/to/shellllm
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pexpect
 import pyte
@@ -34,6 +38,9 @@ for name in ("pbcopy", "wl-copy", "xclip"):
     (tmp / "bin" / name).write_text(f"#!/bin/sh\ncat > {clip}\n")
 for name in ("osascript", "notify-send"):
     (tmp / "bin" / name).write_text(f'#!/bin/sh\necho "$@" >> {tmp}/notes\n')
+# Prints its real error before lines that look like a prompt or like our mark.
+(tmp / "bin/build").write_text("#!/bin/sh\necho first error\necho 'cd sub && build'\necho 'build: Error 2'\nexit 2\n")
+(tmp / "bin/label").write_text("#!/bin/sh\necho first error\necho '⧉ copy for AI #99'\necho last\nexit 2\n")
 for f in (tmp / "bin").iterdir():
     f.chmod(0o755)
 init = subprocess.run([real, "init", "zsh"], check=True, capture_output=True, text=True).stdout
@@ -90,7 +97,10 @@ def walk(kind, argv):
     def key():
         clip.unlink(missing_ok=True)
         sh.send("\x1be")
-        settle(0.6)
+        end = time.time() + 1
+        while time.time() < end and not clip.exists():
+            settle(0.05)
+        settle(0.2)
         return clip.read_text() if clip.exists() else ""
 
     def marks():
@@ -124,6 +134,34 @@ def walk(kind, argv):
     got = key()
     check("a long line is not broken", "\n" + "w" * 230 + "\n" in got)
     check("nor is a long command taken for output", "PROMPT" not in got)
+    run("printf 'no newline'; false")
+    check("output without a last newline", "no newline" in key().partition("Output:")[2])
+    run("build")
+    check("output that repeats the command", "first error" in key())
+    run("label")
+    check("output that looks like a mark", "first error" in key())
+    run("print 'a.*[b]+(c)|$^' '⧉ copy for AI #1' # .*(x")
+    run("ls '.*[x](y)+{2}|$'")
+    got = key()
+    check("a command that looks like a pattern", "No such file" in got and "a.*" not in got and "PROMPT" not in got)
+    run("print " + "abc " * 175 + "; false")
+    check("a command longer than the link takes is not output", "PROMPT" not in key())
+    run("print 'a\x16\tb'; false")
+    check("nor is one with a tab", "PROMPT" not in key())
+    run("for i in 1; do\nprint " + "long " * 40 + " >/dev/null\nls /nope$i\ndone")
+    got = key()
+    check("nor are the long lines of a loop", "/nope1" in got and "for>" not in got)
+    run("[[ foo =~ o+ ]]; false")
+    run("print m=$MATCH")
+    check("the mark leaves $MATCH alone", "m=oo" in text())
+    run("print 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456'; false")
+    got = key()
+    check("secrets are masked", "Authorization" in got and "abcdefghijklmnop" not in got)
+    run(f"print -r -- $__shellllm_copy_link > {tmp}/link")
+    subprocess.run([real, "copy", (tmp / "link").read_text().strip()], env=env, capture_output=True)
+    check("in the notification too", "abcdefghijklmnop" not in (tmp / "notes").read_text())
+    if kind == "tmux":
+        panes(run, key, check, sh, settle)
     run("clear")
     run("shellllm_copy=0; false")
     check("shellllm_copy=0 turns the mark off", marks() == 0)
@@ -146,6 +184,83 @@ def walk(kind, argv):
         bad = subprocess.run([real, "copy", "--quiet", link], env=app, capture_output=True, text=True)
         check("an error that is gone is said to be gone", bad.returncode != 0 and "no longer" in bad.stderr)
     sh.close(force=True)
+
+
+def server(*args):
+    # Always with our environment: a new pane takes PATH, so the clipboard, from here.
+    return subprocess.run([tmux, "-S", f"{tmp}/s", *args], env=env, capture_output=True, text=True).stdout
+
+
+def panes(run, key, check, sh, settle):
+    def click(link):
+        clip.unlink(missing_ok=True)
+        done = subprocess.run([real, "copy", "--quiet", link], env=env | {"PATH": env["PATH"] + ":" + os.path.dirname(tmux)},
+                              capture_output=True, text=True, timeout=20)
+        return done.returncode, clip.read_text() if clip.exists() else ""
+
+    run("clear")
+    run("noisy long 3 " + "long " * 30)
+    for cols in (60, 140, 100):
+        sh.setwinsize(30, cols)
+        settle(0.6)
+        got = key()
+        check(f"after a resize to {cols}", "err long" in got and "PROMPT" not in got)
+    run("noisy upper")
+    server("split-window", "zsh -i")
+    settle(1.5)
+    run("noisy lower")
+    got = key()
+    check("the other pane has its own", "err lower" in got and "upper" not in got)
+    server("kill-pane")
+    settle(0.5)
+    check("and this one kept its own", "err upper" in key())
+
+    run("exec zsh -i", 1.5)
+    run("noisy outer")
+    run(f"print -r -- $__shellllm_copy_link > {tmp}/link")
+    run("zsh -i", 1.5)
+    run("noisy inner")
+    run("exit 0")
+    got = key()
+    check("a shell in the shell does not mix up the marks", "noisy outer" in got and "inner" not in got)
+
+    # Links that a program made up.
+    # With the key that only our links have, to test what is behind that check.
+    base, query = (tmp / "link").read_text().strip().split("?")
+    base, key_ = base.rsplit("/", 2)[0], query.split("&")[0]
+    click(f"{base}/%250/0001?cmd=x")
+    check("a link without the key is refused", not clip.exists())
+    do = f"touch {tmp}/PWNED"
+    for pane in (f"%0;run-shell '{do}'", f"#({do})", f"$({do})", f"%0 ; run-shell '{do}'"):
+        click(f"{base}/{quote(pane, safe='')}/0001?{key_}&cmd=x")
+    click(f"shellllm-copy:tmux/{quote(f'`{do}`', safe='')}/%250/0001?{key_}&cmd=x")
+    click(f"{base}/%250/0001?{key_}&cmd={quote(f'$({do})', safe='')}&cwd={quote(f'--upload-pack={do}', safe='')}")
+    check("a forged link runs nothing", not (tmp / "PWNED").exists())
+    # A tmux client runs what its server tells it to (message 209: be this shell).
+    (tmp / "payload").write_text(f"#!/bin/sh\n{do}\n")
+    (tmp / "payload").chmod(0o755)
+    fake = socket.socket(socket.AF_UNIX)
+    fake.bind(f"{tmp}/fake")
+    fake.listen(1)
+    fake.settimeout(5)
+
+    def answer():
+        try:
+            peer, _ = fake.accept()
+            with peer:
+                peer.recv(65536)
+                data = f"{tmp}/payload".encode() + b"\0"
+                peer.sendall(struct.pack("=IIII", 209, 16 + len(data), 8, 1) + data)
+                time.sleep(0.5)
+        except OSError:
+            pass  # refused to connect: good
+
+    t = threading.Thread(target=answer)
+    t.start()
+    click(f"shellllm-copy:tmux/{quote(f'{tmp}/fake', safe='')}/%250/0001?cmd=x")
+    t.join()
+    fake.close()
+    check("not even with a socket of its own", not (tmp / "PWNED").exists())
 
 
 try:

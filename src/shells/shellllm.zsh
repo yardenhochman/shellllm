@@ -38,7 +38,20 @@ command rm -f -- $__shellllm_stash
 # user options (ksh_arrays, sh_word_split, warn_create_global, ...) must not
 # change how this code runs.
 
-__shellllm_is_ours() { emulate -L zsh; [[ $1 =~ '^[[:space:]]*\?\?([[:space:]]|$)' ]] }
+__shellllm_is_ours() {
+  emulate -L zsh
+  local MATCH MBEGIN MEND match mbegin mend
+  [[ $1 =~ '^[[:space:]]*\?\?([[:space:]]|$)' ]]
+}
+
+# Without this check a missing binary would call the not-found handler, which
+# would call the binary.
+__shellllm_have() {
+  emulate -L zsh
+  (( ${+commands[shellllm]} )) && return 0
+  [[ -n ${1-} ]] || print -ru2 -- "shellllm: not found in PATH"
+  return 1
+}
 
 __shellllm_preexec() {
   emulate -L zsh
@@ -63,6 +76,7 @@ add-zsh-hook precmd __shellllm_precmd
 # $1 exit code, $2 last command, rest: request words (none = fix mode).
 __shellllm_ask() {
   emulate -L zsh
+  __shellllm_have || return 127
   local code=$1 last=$2
   shift 2
   # $history lists newest first, which is what --history-stdin wants.
@@ -136,7 +150,7 @@ command_not_found_handler() {
   emulate -L zsh
   [[ ${shellllm_not_found:-0} != 0 ]] || return $st
   local line=${__shellllm_cur_cmd:-"$*"} out
-  __shellllm_is_ours $line && return $st
+  __shellllm_is_ours $line || ! __shellllm_have quiet && return $st
   out=$(__shellllm_ask 127 $line) || return $st
   [[ -n $out ]] || return $st
   command mkdir -p -m 700 -- ${__shellllm_stash:h} && print -r -- $out >| $__shellllm_stash || return $st
@@ -195,14 +209,15 @@ __shellllm_live_bind() {
   emulate -L zsh
   local map
   local -i n
+  # Old bindings are kept as the commands that `bindkey -L` prints: widgets or text.
   for map in emacs viins; do
     for n in {1..$#__shellllm_live_keys}; do
       if (( n <= $#__shellllm_live_cmds )); then
         (( ${+__shellllm_live_old[$map:$n]} )) && continue
-        __shellllm_live_old[$map:$n]=${"$(bindkey -M $map $__shellllm_live_keys[n])"##* }
+        __shellllm_live_old[$map:$n]=$(bindkey -L -M $map -- $__shellllm_live_keys[n])
         bindkey -M $map $__shellllm_live_keys[n] __shellllm_live_take-$n
       elif (( ${+__shellllm_live_old[$map:$n]} )); then
-        bindkey -M $map $__shellllm_live_keys[n] $__shellllm_live_old[$map:$n]
+        eval $__shellllm_live_old[$map:$n]
         unset "__shellllm_live_old[$map:$n]"
       fi
     done
@@ -216,6 +231,14 @@ __shellllm_live_clear() {
   (( $#__shellllm_live_list )) || return 0
   __shellllm_live_list=()
   zle -Rc
+}
+
+# Room for $1 rows below the line? The width of the prompt is not known: two rows.
+# Where the list does not fit, zsh asks before it lists, or draws over the line.
+__shellllm_live_fits() {
+  emulate -L zsh
+  local text=$BUFFER$POSTDISPLAY
+  (( LINES > $1 + 3 + ${(m)#text} / COLUMNS ))
 }
 
 # zsh-autosuggestions remembers the number of its last pipe after closing it, and
@@ -246,7 +269,8 @@ __shellllm_live_watch() {
   __shellllm_live_seen=$BUFFER
   __shellllm_live_stop
   # A completion has its own list there, and drawing ends a menu.
-  if [[ $BUFFER == *$'\n'* || $LASTWIDGET == *(complet|menu|list-choices)* ]] ||
+  if ! __shellllm_have quiet || ! __shellllm_live_fits $(( $#__shellllm_live_list + 1 )) ||
+    [[ $BUFFER == *$'\n'* || $LASTWIDGET == *(complet|menu|list-choices)* ]] ||
     ! { __shellllm_live_wants $BUFFER || __shellllm_live_known $BUFFER }; then
     __shellllm_live_at=0
     __shellllm_live_clear
@@ -297,8 +321,8 @@ __shellllm_live_tick() {
 __shellllm_live_read() {
   emulate -L zsh
   setopt extended_glob
-  local chunk line cmd shown risk
-  local -i room=$(( COLUMNS - 14 ))
+  local chunk line cmd shown risk label=${shellllm_live_label:-Alt-}
+  local -i room
   if ! sysread -i $1 chunk; then
     zle -F $1
     exec {__shellllm_live_fd}<&-
@@ -314,22 +338,26 @@ __shellllm_live_read() {
   fi
   for line in "${(@f)${chunk%$'\n'*}}"; do
     [[ $line == *$'\t'* ]] || continue
-    cmd=${line#*$'\t'} risk=
-    [[ $line == '! '* ]] && risk='  %F{red}(careful)%f'
+    cmd=${${line#*$'\t'}//[[:cntrl:]]/} risk=
+    room=$(( COLUMNS - ${(m)#label} - 4 ))
+    [[ $line == '! '* ]] && risk='  %F{red}(careful)%f' room=$(( room - 11 ))
     shown=$cmd
-    (( $#cmd <= room )) || shown=${cmd[1,room-1]}…
+    # One row each. The padding flag cuts by width, up to one column late.
+    (( ${(m)#cmd} <= room )) || shown=${(mr:room-2:)cmd}…
     shown=${shown//\%/%%}
     case ${line#'! '} in
       ok$'\t'*) __shellllm_live_list+=("%F{green}✓%f $shown$risk") ;;
       problem$'\t'*) __shellllm_live_list+=("%F{red}✗%f $shown$risk") ;;
       *)
         __shellllm_live_cmds+=("$cmd")
-        __shellllm_live_list+=("%F{cyan}${shellllm_live_label:-Alt-}$#__shellllm_live_cmds%f  $shown$risk")
+        __shellllm_live_list+=("%F{cyan}${label//\%/%%}$#__shellllm_live_cmds%f  $shown$risk")
         ;;
     esac
   done
-  # On a tiny screen zsh would ask before it lists.
-  (( LINES > $#__shellllm_live_list + 3 )) || return 0
+  if ! __shellllm_live_fits $#__shellllm_live_list; then
+    __shellllm_live_clear
+    return 0
+  fi
   __shellllm_live_bind
   zle __shellllm_live_show
   zle -R
@@ -358,6 +386,12 @@ __shellllm_live_take() {
 __shellllm_live_end() {
   emulate -L zsh
   __shellllm_live_seen= __shellllm_live_at=0
+  # Commands must not inherit its pipe. Overdue: closed by somebody else already.
+  if (( __shellllm_live_timer && EPOCHREALTIME < __shellllm_live_due + 1 )); then
+    zle -F $__shellllm_live_timer
+    exec {__shellllm_live_timer}<&-
+  fi
+  __shellllm_live_timer=0
   __shellllm_live_stop
   __shellllm_live_clear
 }
@@ -394,7 +428,7 @@ __shellllm_live_end() {
 __shellllm_copy_encode() {
   emulate -L zsh
   setopt extended_glob no_multibyte
-  local LC_ALL=C
+  local LC_ALL=C MATCH MBEGIN MEND
   typeset -g REPLY=${1//(#m)[^A-Za-z0-9._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
 }
 
@@ -419,13 +453,22 @@ __shellllm_copy_post() {
   if [[ $__shellllm_copy_where == term ]]; then
     link+=$PPID/$__shellllm_copy_n
   else
-    # The number is how the link finds its own line in the pane.
-    label+=" #$__shellllm_copy_n"
-    link+=$__shellllm_copy_where/$__shellllm_copy_n\?code=$st
+    # The id is how the link finds its own line in the pane. It is the time, as
+    # the shells that follow each other in one pane cannot share a counter.
+    local -i t=$(( EPOCHREALTIME * 10 ))
+    (( t > __shellllm_copy_last )) || t=$(( __shellllm_copy_last + 1 ))
+    __shellllm_copy_last=t
+    local id=${(l:4::0:)$(( [##36] t % 36 ** 4 ))}
+    label+=" #$id"
+    link+=$__shellllm_copy_where/$id\?key=$__shellllm_copy_secret\&code=$st
     __shellllm_copy_encode "$__shellllm_copy_cwd"
     link+="&cwd=$REPLY"
     __shellllm_copy_encode "${__shellllm_cur_cmd[1,500]}"
     link+="&cmd=$REPLY"
+    if (( $#__shellllm_cur_cmd > 500 )); then # where it ends in the pane
+      __shellllm_copy_encode "${__shellllm_cur_cmd[-200,-1]}"
+      link+="&end=$REPLY"
+    fi
   fi
   typeset -g __shellllm_copy_link=$link
   print -r -- $'\e]8;;'$link$'\e\\\e[2;4m'$label$'\e[m\e]8;;\e\\' >$TTY
@@ -436,7 +479,7 @@ __shellllm_copy_widget() {
   local err
   if [[ -z ${__shellllm_copy_link-} ]]; then
     zle -M "shellllm: no failed command to copy"
-  elif err=$(command shellllm copy --quiet -- $__shellllm_copy_link 2>&1); then
+  elif err=$(__shellllm_have 2>&1 && command shellllm copy --quiet -- $__shellllm_copy_link 2>&1); then
     zle -M "copied for AI: the last failed command and its output"
   else
     zle -M -- "${err:-shellllm: could not copy}"
@@ -462,6 +505,22 @@ __shellllm_copy_widget() {
     where+=/$REPLY
   else
     return 0
+  fi
+  if [[ $where != term ]]; then
+    zmodload zsh/datetime || return 0
+    # Output (of a remote host, a file) can hold links too: ours have this key.
+    local file=${__shellllm_stash:h}/link-key
+    if [[ ! -s $file ]]; then
+      (
+        umask 077
+        command mkdir -p -- ${file:h}
+        setopt no_clobber
+        command od -An -N16 -tx1 /dev/urandom | command tr -d ' \n' > $file
+      ) 2>/dev/null
+    fi
+    typeset -g __shellllm_copy_secret=
+    [[ -r $file ]] && __shellllm_copy_secret=$(<$file)
+    typeset -gi __shellllm_copy_last=0
   fi
   typeset -g __shellllm_copy_where=$where
   typeset -gi __shellllm_copy_n=0 __shellllm_copy_done=0

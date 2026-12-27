@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pexpect
@@ -103,6 +104,220 @@ def type_(s, t=0.9):
     sh.send(s)
     settle(t)
 
+
+
+class Extra:
+    """A shell of its own for one edge case, run beside the others."""
+
+    def __init__(self, name, rc="", before="", rows=24, cols=80, answer=None, missing=False):
+        self.dir = tmp / name
+        (self.dir / "bin").mkdir(parents=True)
+        self.out = []
+        if not missing:
+            f = self.dir / "bin/shellllm"
+            f.write_text(f"""#!/bin/sh
+[ "$1" = suggest ] || exit 0
+for q; do :; done
+cat > {self.dir}/history
+echo "$q" >> {self.dir}/asked
+[ -f {self.dir}/answer ] && {{ cat {self.dir}/answer; exit; }}
+case "$q" in *slow*) sleep 9;; esac
+printf 'local\\techo one %s\\n! local\\trm two\\n' "$q"
+""")
+            f.chmod(0o755)
+        if answer:
+            (self.dir / "answer").write_text(answer)
+        (self.dir / ".zshrc").write_text(
+            f"bindkey -e; PS1='PROMPT> '\nshellllm_live=1\n{before}\nsource {tmp}/init.zsh\n{rc}\n")
+        e = dict(env, PATH=f"{self.dir}/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(self.dir), ZDOTDIR=str(self.dir),
+                 XDG_STATE_HOME=str(self.dir / "state"))
+        self.sh = pexpect.spawn("zsh", ["-i"], env=e, encoding="utf-8", dimensions=(rows, cols), cwd=str(self.dir))
+        self.screen = pyte.Screen(cols, rows)
+        self.stream = pyte.Stream(self.screen)
+        self.until(lambda: "PROMPT>" in self.text())
+
+    def settle(self, t):
+        end = time.time() + t
+        while time.time() < end:
+            try:
+                self.stream.feed(self.sh.read_nonblocking(65536, 0.02))
+            except pexpect.TIMEOUT:
+                pass
+            except pexpect.EOF:
+                return
+
+    def until(self, cond, limit=5):
+        end = time.time() + limit
+        while time.time() < end and not cond():
+            self.settle(0.05)
+        self.settle(0.2)
+
+    def list(self, s):
+        """Types and waits for the list, however busy the machine is."""
+        self.sh.send(s)
+        self.until(lambda: "Alt-2" in self.text(), 3)
+
+    def type(self, s, t=1.0):
+        self.sh.send(s)
+        self.settle(t)
+
+    def run(self, s, t=0.6):
+        self.type(s + "\r", t)
+
+    def resize(self, rows, cols):
+        self.sh.setwinsize(rows, cols)
+        self.screen.resize(rows, cols)
+        self.settle(0.6)
+
+    def text(self):
+        return "\n".join(line.rstrip() for line in self.screen.display).strip()
+
+    def file(self, name):
+        p = self.dir / name
+        return p.read_text(errors="replace") if p.exists() else ""
+
+    def children(self):
+        ps = subprocess.run(["ps", "-axo", "ppid="], capture_output=True, text=True).stdout.split()
+        return ps.count(str(self.sh.pid))
+
+    def check(self, name, cond):
+        self.out.append((name, cond, self.text()))
+
+    def done(self):
+        self.sh.close(force=True)
+        return self.out
+
+
+def keys():
+    x = Extra("keys", rc="bindkey -s '^[1' 'echo macro'; bindkey '^[2' beginning-of-line")
+    x.list("biggest files here")
+    x.type("\x15", 0.4)
+    x.type("abc\x1b2X", 0.4)
+    x.check("a widget on Alt-2 is back after the list", x.text().endswith("PROMPT> Xabc"))
+    x.type("\x15", 0.3)
+    x.type("\x1b1", 0.5)
+    # Its text may have a list of its own by now.
+    x.check("a macro on Alt-1 is back after the list", x.text().split("\n")[0].endswith("PROMPT> echo macro"))
+    return x.done()
+
+
+def state():
+    x = Extra("state")
+    x.run("sleep 30 & print -r -- $! > pid")
+    x.run("[[ foo =~ o+ ]]")
+    x.run("(exit 7)")
+    x.type("print st=$? bg=$! m=$MATCH")
+    x.run("")
+    x.check("the list changes no $?, $! or $MATCH", f"st=7 bg={x.file('pid').strip()} m=oo" in x.text())
+    x.run("kill %1")
+    x.type("print a b\r", 0.6)  # Enter within the pause
+    x.type("/bin/ls /dev/fd > fds\r", 0.6)
+    x.check("commands inherit no pipe of the timer", all(int(n) < 10 for n in x.file("fds").split()))
+    return x.done()
+
+
+def many():
+    x = Extra("many")
+    x.run("print -l /dev/fd/<10-> > before", 0.9)
+    for i in range(100):
+        x.type(f"w{i} {'slow' if i % 3 else 'ab'} ", 0.35 if i % 10 == 0 else 0.02)
+    x.type("\x15", 1.2)
+    x.check("100 edits leave no process", x.children() == 0)
+    x.run("print -l /dev/fd/<10-> > after", 0.9)
+    x.check("and no open files", len(x.file("after").split()) <= len(x.file("before").split()))
+    x.type("very slow request", 0.8)
+    was = x.children()
+    x.sh.sendcontrol("c")
+    x.settle(0.6)
+    x.check("Ctrl-C ends the client", was == 1 and x.children() == 0)
+    return x.done()
+
+
+def small():
+    x = Extra("small", rows=8, cols=40)
+    x.list("find me " + "word " * 50)
+    x.check("a list that does not fit is not drawn over the line", x.text().startswith("PROMPT> find me"))
+    x.type("\x15", 0.5)
+    x.check("nor left behind", x.text() == "PROMPT>")
+    x.resize(24, 80)
+    x.type("\x1b[200~" + "pasted " * 300 + "\x1b[201~", 1.5)
+    x.type("\x15", 0.6)
+    x.check("nor is a part of a long paste", "paste" not in x.text())
+    x.sh.sendcontrol("l")
+    x.resize(24, 60)
+    x.list("biggest files here")
+    x.resize(5, 60)
+    x.type("zz")
+    x.check("no old list stays when a new one does not fit", "Alt-1" not in x.text() or "one biggest files herezz" in x.text())
+    return x.done()
+
+
+def rows():
+    x = Extra("rows", answer="! local\trm " + "x" * 200 + "\nlocal\techo b\n")
+    x.list("biggest files here")
+    x.check("a long destructive candidate is one row", "(careful)\nAlt-2  echo b" in x.text())
+    x.type("\x15", 0.3)
+    (x.dir / "answer").write_text("local\techo " + "漢" * 100 + "\nlocal\techo b\n")
+    x.list("biggest files here")
+    at = [i for i, line in enumerate(x.screen.display) if line.startswith("Alt-")]
+    x.check("so is a wide one", len(at) == 2 and at[1] == at[0] + 1)
+    x.type("\x15", 0.3)
+    (x.dir / "answer").write_text("local\t%F{red}%n %{x%} %(?.a.b) $(touch P) `touch P` \\n 'q\" $HOME\nlocal\techo b\n")
+    x.list("biggest files here")
+    odd = """%F{red}%n %{x%} %(?.a.b) $(touch P) `touch P` \\n 'q" $HOME"""
+    x.check("a candidate is no prompt string", "Alt-1  " + odd in x.text())
+    x.type("\x1b1", 0.4)
+    x.check("and is inserted as it is", x.text().endswith("PROMPT> " + odd) and not (x.dir / "P").exists())
+    return x.done()
+
+
+def modes():
+    x = Extra("modes", rc="bindkey -v")
+    x.list("biggest files here")
+    x.type("\x1b1", 0.4)
+    x.check("vi mode has the keys too", x.text().endswith("PROMPT> echo one biggest files here"))
+    x.sh.sendcontrol("c")
+    x.run("bindkey -e; clear")
+    n = len(x.file("asked").splitlines())
+    x.run("for i in 1 2", 0.3)
+    x.type("biggest files here")
+    x.sh.sendcontrol("c")
+    x.run("vared -p 'V> ' -c foo", 0.4)
+    x.type("biggest files here")
+    x.run("")
+    x.type("\x1b[200~biggest files here\nand more words\n\x1b[201~")
+    x.sh.sendcontrol("c")
+    x.check("no list in PS2, vared or a pasted script", len(x.file("asked").splitlines()) == n and "Alt-" not in x.text())
+    (x.dir / "odd").write_bytes(b"echo \xff\xfe bad\necho \x1b[31m esc\n")
+    x.run("clear; fc -R odd")
+    x.list("biggest files here")
+    x.check("odd bytes in the history do no harm", "Alt-1  echo one biggest files here" in x.text() and "esc" in x.file("history"))
+    x.type("\x15", 0.3)
+    x.run("zsh -i", 1.2)
+    x.list("biggest files nested")
+    x.check("a shell in the shell has its own list", "Alt-1  echo one biggest files nested" in x.text())
+    x.type("\x15", 0.3)
+    x.run("exit")
+    x.list("biggest files outer")
+    x.check("and the outer one goes on", "Alt-1  echo one biggest files outer" in x.text())
+    return x.done()
+
+
+def loading():
+    x = Extra("twice", before=f"setopt no_unset err_return; source {tmp}/init.zsh", rc="print loaded:$?")
+    x.list("biggest files here")
+    x.check("loads twice, with no_unset and err_return", x.text().startswith("loaded:0\nPROMPT> biggest") and x.text().count("Alt-1") == 1)
+    out = x.done()
+    x = Extra("missing", missing=True, before="""shellllm_not_found=1
+command_not_found_handler() { print -r -- $1 >> $HOME/calls; return 127 }""")
+    x.type("biggest files here", 1.5)
+    x.check("without shellllm there is no list and no noise", x.text() == "PROMPT> biggest files here")
+    x.check("nor does the not-found handler call itself", len(x.file("calls").splitlines()) <= 1)
+    return out + x.done()
+
+
+pool = ThreadPoolExecutor()
+extras = [pool.submit(f) for f in (keys, state, many, small, rows, modes, loading)]
 
 settle(1.5)
 type_("echo hi there")
@@ -231,6 +446,12 @@ type_("echo no explanation", 0.9)
 check("shellllm_explain=0 leaves only candidates", not any(c.endswith("no explanation") for c in calls()))
 clear()
 check("no errors were printed", not any(w in text() for w in ("__shellllm", "bad ", "not found: s", "created globally")))
+for e in extras:
+    for name, cond, seen in e.result():
+        print(("ok   " if cond else "FAIL ") + name)
+        if not cond:
+            fails.append(name)
+            print("-----\n" + seen + "\n-----")
 type_("very slow last", 0.6)
 sh.sendcontrol("u")
 sh.sendcontrol("d")

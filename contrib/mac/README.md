@@ -1,4 +1,4 @@
-# Work Mac setup (Apple Silicon, zsh)
+# Mac setup (Apple Silicon, zsh)
 
 Installed copies of these files; edit here, then:
 

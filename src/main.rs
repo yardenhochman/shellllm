@@ -340,7 +340,7 @@ fn copy(link: &str, print: bool, quiet: bool) -> ExitCode {
         Err(e) => ("Could not copy", e.to_string()),
     };
     if !print && !quiet {
-        notify(title, &body);
+        notify(title, &daemon::redact::redact(&body));
     }
     if let Err(e) = done {
         eprintln!("shellllm: {e}");

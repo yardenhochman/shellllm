@@ -112,7 +112,7 @@ impl Recorder {
                 {
                     c.code = code.parse().unwrap_or(0);
                     if c.code != 0 {
-                        c.output = plain(&String::from_utf8_lossy(&self.out));
+                        c.output = printed(&String::from_utf8_lossy(&self.out));
                         self.failures.push_back(c);
                         if self.failures.len() > KEEP {
                             self.failures.pop_front();
@@ -129,6 +129,24 @@ impl Recorder {
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The output of a command, as the text that a person saw.
+fn printed(raw: &str) -> String {
+    // zsh ends an unfinished last line itself: its mark, spaces to the edge, and
+    // `\r \r`, which would clear the line below.
+    if let Some((before, after)) = raw.rsplit_once(" \r \r")
+        && plain(after).is_empty()
+    {
+        return without_eol_mark(&plain(before)).to_string();
+    }
+    plain(raw)
+}
+
+/// Without what zsh prints after an unfinished line (`%`, for root `#`).
+pub(crate) fn without_eol_mark(s: &str) -> &str {
+    let s = s.trim_end();
+    s.strip_suffix(['%', '#']).unwrap_or(s).trim_end()
 }
 
 /// What a person saw: no escape sequences, progress bars in their last state,
