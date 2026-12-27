@@ -8,6 +8,7 @@ pub mod install;
 pub mod installed;
 pub mod knowledge;
 pub mod log;
+pub mod pane;
 pub mod paths;
 pub mod proto;
 pub mod sanitize;

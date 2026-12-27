@@ -14,7 +14,7 @@ use crate::installed;
 use crate::knowledge::Example;
 use crate::proto::{Request, Shell, Suggestion};
 use crate::validate::binaries::commands;
-use crate::validate::danger;
+use crate::validate::{danger, flags};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 const NOTE_MAX: usize = 160;
@@ -112,10 +112,28 @@ async fn mise_runs(tool: &str, cwd: &str) -> bool {
     !matches!(tokio::time::timeout(PROBE_TIMEOUT, run).await, Ok(Ok(s)) if !s.success())
 }
 
+/// The one line under NAME, when it is about `tool`.
+fn named(page: &str, tool: &str) -> Option<String> {
+    let line = page
+        .lines()
+        .skip_while(|l| l.trim() != "NAME")
+        .skip(1)
+        .find(|l| !l.trim().is_empty())?;
+    let (names, about) = line.split_once(" - ").or_else(|| line.split_once(" – "))?;
+    names
+        .split(',')
+        .any(|n| n.trim() == tool)
+        .then(|| about.trim().to_string())
+}
+
 /// From the man page index, or the shell's own help for a builtin.
 async fn described(tool: &str, shell: Shell) -> Option<String> {
     if tool.starts_with('-') {
         return None;
+    }
+    // Its `whatis` takes a second and matches parts of names; `man` takes 40 ms.
+    if cfg!(target_os = "macos") {
+        return named(&flags::render(tool).await?, tool);
     }
     let text = match output("whatis", &["-s", "1,8", "--", tool]).await {
         Some(t) => t,
@@ -309,7 +327,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_name_section_of_a_man_page() {
+        let page =
+            "TAR(1)  Manual\n\nNAME\n     tar, bsdtar – manipulate tape archives\n\nSYNOPSIS\n";
+        assert_eq!(
+            named(page, "tar").as_deref(),
+            Some("manipulate tape archives")
+        );
+        assert_eq!(named(page, "bsd"), None);
+        assert_eq!(named("NAME\n  builtin, cd, export\n", "export"), None);
+    }
+
     #[tokio::test]
+    #[cfg(not(target_os = "macos"))] // its bash is 3.2: no `help -d`
     async fn builtins_have_a_description() {
         let d = described("export", Shell::Bash).await.unwrap();
         assert!(d.contains("export"), "{d}");

@@ -55,8 +55,16 @@ pub struct ManPages {
     cache: Mutex<HashMap<String, Option<Arc<str>>>>,
 }
 
-async fn render(page: &str) -> Option<String> {
+/// The man page as plain text.
+pub async fn render(page: &str) -> Option<String> {
+    // Commands only: on macOS `man ip` is the protocol.
+    let sections: &[&str] = if cfg!(target_os = "macos") {
+        &["-S", "1:8"]
+    } else {
+        &[]
+    };
     let child = Command::new("man")
+        .args(sections)
         .args(["-P", "cat", page])
         .env("MANWIDTH", "500")
         .env("MANPAGER", "cat")

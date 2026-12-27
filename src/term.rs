@@ -228,8 +228,11 @@ fn socket(pid: u32) -> PathBuf {
     paths::runtime_dir().join(format!("term-{pid}.sock"))
 }
 
-/// The failure a `shellllm-copy:<pid>/<n>` link points to.
+/// The failure a `shellllm-copy:<pid>/<n>` link points to, or one to a pane.
 pub fn fetch(link: &str) -> io::Result<Failure> {
+    if let Some(found) = link.strip_prefix(SCHEME).and_then(crate::pane::fetch) {
+        return found;
+    }
     let bad = || io::Error::other("not a shellllm-copy link");
     let (pid, id) = link
         .strip_prefix(SCHEME)
@@ -304,8 +307,8 @@ pub fn run(argv: &[String]) -> io::Result<i32> {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            &saved,
-            std::ptr::null(),
+            &raw mut saved, // macOS wants these two mutable
+            std::ptr::null_mut(),
         ))?;
         libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
         libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -401,12 +404,40 @@ pub fn run(argv: &[String]) -> io::Result<i32> {
 /// Desktops open a new terminal in the directory of the current one, which they
 /// read from the terminal's own child: tell the wrapper to move along.
 fn follow(shell: u32) {
-    if std::env::set_current_dir(format!("/proc/{shell}/cwd")).is_ok()
+    if cwd_of(shell).is_some_and(|d| std::env::set_current_dir(d).is_ok())
         && std::env::var_os("SHELLLLM_FOLLOW").is_some()
     {
         // SAFETY: signals our own parent, which asked for it.
         unsafe { libc::kill(libc::getppid(), libc::SIGUSR1) };
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cwd_of(pid: u32) -> Option<PathBuf> {
+    Some(format!("/proc/{pid}/cwd").into())
+}
+
+#[cfg(target_os = "macos")]
+fn cwd_of(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the kernel fills at most `size` bytes of a zeroed plain struct, and
+    // the path in it is NUL-terminated.
+    let path = unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = std::mem::size_of_val(&info) as libc::c_int;
+        let got = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        );
+        if got != size {
+            return None;
+        }
+        std::ffi::CStr::from_ptr((&raw const info.pvi_cdir.vip_path).cast()).to_owned()
+    };
+    Some(std::ffi::OsStr::from_bytes(path.to_bytes()).into())
 }
 
 #[cfg(test)]
@@ -451,6 +482,14 @@ mod tests {
         assert!(show.is_empty());
         r.feed(&vec![b'x'; MARK_MAX + 1], &mut show);
         assert_eq!(show.len(), MARK.len() + MARK_MAX + 1);
+    }
+
+    #[test]
+    fn finds_the_directory_of_a_process() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let found = cwd_of(std::process::id()).unwrap();
+        assert_eq!(found.canonicalize().unwrap(), here);
+        assert!(!cwd_of(u32::MAX >> 1).is_some_and(|d| d.exists()));
     }
 
     #[test]

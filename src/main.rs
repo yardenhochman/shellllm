@@ -71,6 +71,9 @@ enum Command {
         /// Print it instead.
         #[arg(long)]
         print: bool,
+        /// No notification: the caller says how it went.
+        #[arg(long)]
+        quiet: bool,
     },
     /// Print the shell integration snippet.
     Init {
@@ -311,7 +314,7 @@ fn request(a: AskArgs) -> Request {
 }
 
 /// Clicked, so there is no terminal to report to: a notification says what happened.
-fn copy(link: &str, print: bool) -> ExitCode {
+fn copy(link: &str, print: bool, quiet: bool) -> ExitCode {
     let text = shellllm::term::fetch(link).map(|f| {
         let branch = std::process::Command::new("git")
             .args(["-C", &f.cwd, "symbolic-ref", "--short", "-q", "HEAD"])
@@ -336,17 +339,39 @@ fn copy(link: &str, print: bool) -> ExitCode {
         Ok(command) => ("Copied for AI", command.clone()),
         Err(e) => ("Could not copy", e.to_string()),
     };
-    if !print {
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "shellllm", "-t", "2500", "--", title, &body])
-            .stderr(std::process::Stdio::null())
-            .status();
+    if !print && !quiet {
+        notify(title, &body);
     }
     if let Err(e) = done {
         eprintln!("shellllm: {e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn notify(title: &str, body: &str) {
+    let mut c;
+    if cfg!(target_os = "macos") {
+        // The texts are arguments, never part of the script.
+        c = std::process::Command::new("osascript");
+        c.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            title,
+            body,
+        ]);
+    } else {
+        c = std::process::Command::new("notify-send");
+        c.args(["-a", "shellllm", "-t", "2500", "--", title, body]);
+    }
+    let _ = c
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 fn to_clipboard(text: &str) -> std::io::Result<()> {
@@ -454,7 +479,7 @@ fn main() -> ExitCode {
                 std::process::exit(shellllm::term::NOT_STARTED)
             }
         },
-        Command::Copy { link, print } => copy(&link, print),
+        Command::Copy { link, print, quiet } => copy(&link, print, quiet),
         Command::Suggest {
             remote,
             explain,

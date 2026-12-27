@@ -21,6 +21,8 @@ test-shell:
     uv run -q tests/shell/posix_widget.py target/debug/shellllm
     uv run -q tests/shell/ble_live.py target/debug/shellllm
     uv run -q tests/shell/term_copy.py target/debug/shellllm
+    uv run -q tests/shell/zsh_live.py target/debug/shellllm
+    uv run -q tests/shell/zsh_copy.py target/debug/shellllm
 
 lint:
     cargo fmt --check

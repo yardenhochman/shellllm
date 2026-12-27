@@ -248,7 +248,12 @@ impl Resolver {
             };
             return is_executable(&p);
         }
-        self.path.iter().any(|d| is_executable(&d.join(word)))
+        // macOS has a Java tool of this name, which is never what anyone means.
+        let other = |p: &Path| cfg!(target_os = "macos") && p == Path::new("/usr/bin/apt");
+        self.path
+            .iter()
+            .map(|d| d.join(word))
+            .any(|p| !other(&p) && is_executable(&p))
     }
 
     /// Unknown command words, in order, deduplicated.
@@ -432,6 +437,13 @@ mod tests {
             ["fdd"]
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_java_apt_is_not_the_package_manager() {
+        let r = Resolver::new("/usr/bin", [], [], Path::new("/"));
+        assert!(!r.exists("apt") && r.exists("tar"));
     }
 
     #[test]
