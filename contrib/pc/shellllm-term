@@ -1,0 +1,10 @@
+#!/bin/bash
+# The terminal's shell, behind `shellllm term` so failures can be copied. Started
+# by ~/.bashrc. Stays the terminal's own child: Omarchy reads the directory for a
+# new terminal from here, so it follows the inner shell on USR1.
+SHELLLLM_FOLLOW=1 shellllm term -- bash -i <&0 &
+pid=$!
+trap 'cd -P -- "/proc/$pid/cwd" 2>/dev/null' USR1
+while wait "$pid"; rc=$?; kill -0 "$pid" 2>/dev/null; do :; done
+((rc != 97)) || exec bash -i # could not start: a plain shell
+exit "$rc"

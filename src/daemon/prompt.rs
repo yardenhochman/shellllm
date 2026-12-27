@@ -136,7 +136,7 @@ pub fn user_block_with(req: &Request, ctx: &ContextConfig, dir: &str) -> String 
 }
 
 /// `linux (Arch Linux, like arch)`: the distribution decides the package manager.
-fn os_name() -> &'static str {
+pub fn os_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();

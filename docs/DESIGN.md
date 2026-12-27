@@ -409,3 +409,14 @@ what this exact line will do. `daemon/explain.rs`:
   and for tools nobody described (a model would guess from the name), only the name is shown.
 - Certain mistakes come instead: an unknown command later in the line, an option the man page lacks (never the
   word being typed), a mise shim with no active version, a self-update of a tool that mise or Homebrew owns, with the right command as Alt-1.
+
+## 16. Copy a failure for an AI chat (2026-12-27)
+
+A shell cannot read what its commands printed, so `shellllm term` sits between the terminal and the shell as a
+pass-through pty (`term.rs`). The bash snippet brackets every command with a private OSC, which is taken out of the
+stream; the output of the last 20 failed commands stays in that process's memory, 256 KB each. Nothing is written to disk.
+
+After a failure ble.sh's mark becomes `[exit 1]  ⧉ copy for AI`, an OSC 8 link to `shellllm-copy:<pid>/<n>`. A desktop
+handler for that scheme runs `shellllm copy`, which reads the failure over a socket in the private runtime directory and
+puts command, exit code, directory, branch, system and the last 200 lines on the clipboard, with secrets masked.
+Needs ble.sh and a terminal with OSC 8 links. A program can print such a link itself; clicking it only copies.

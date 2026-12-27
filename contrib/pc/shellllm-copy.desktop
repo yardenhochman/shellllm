@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=shellllm: copy an error for AI
+Exec=shellllm copy %u
+MimeType=x-scheme-handler/shellllm-copy;
+NoDisplay=true

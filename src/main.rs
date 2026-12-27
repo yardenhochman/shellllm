@@ -59,6 +59,19 @@ enum Command {
         #[arg(allow_hyphen_values = true)]
         command: String,
     },
+    /// Run a shell behind a pty that remembers the output of failed commands.
+    Term {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Copy a failed command with its output and context, for an AI chat.
+    Copy {
+        /// `shellllm-copy:...`, the link behind the error mark.
+        link: String,
+        /// Print it instead.
+        #[arg(long)]
+        print: bool,
+    },
     /// Print the shell integration snippet.
     Init {
         #[arg(value_enum)]
@@ -297,6 +310,74 @@ fn request(a: AskArgs) -> Request {
     }
 }
 
+/// Clicked, so there is no terminal to report to: a notification says what happened.
+fn copy(link: &str, print: bool) -> ExitCode {
+    let text = shellllm::term::fetch(link).map(|f| {
+        let branch = std::process::Command::new("git")
+            .args(["-C", &f.cwd, "symbolic-ref", "--short", "-q", "HEAD"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|b| !b.is_empty());
+        let system = daemon::prompt::os_name();
+        let text = shellllm::term::context(&f, system, branch.as_deref());
+        (text, f.command)
+    });
+    let done = match text {
+        Ok((text, _)) if print => {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        Ok((text, command)) => to_clipboard(&text).map(|_| command),
+        Err(e) => Err(e),
+    };
+    let (title, body) = match &done {
+        Ok(command) => ("Copied for AI", command.clone()),
+        Err(e) => ("Could not copy", e.to_string()),
+    };
+    if !print {
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "shellllm", "-t", "2500", "--", title, &body])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    if let Err(e) = done {
+        eprintln!("shellllm: {e}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let tools: [&[&str]; 3] = [
+        &["wl-copy", "--type", "text/plain;charset=utf-8"],
+        &["pbcopy"],
+        &["xclip", "-selection", "clipboard"],
+    ];
+    for t in tools {
+        let Ok(mut c) = Command::new(t[0])
+            .args(&t[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        c.stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(text.as_bytes())?;
+        if c.wait()?.success() {
+            return Ok(());
+        }
+    }
+    Err(std::io::Error::other("no working clipboard tool"))
+}
+
 fn suggest(who: proto::Suggest, a: AskArgs) -> ExitCode {
     let json = a.json;
     let mut req = request(a);
@@ -366,6 +447,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Ask(a) => ask(a),
+        Command::Term { command } => match shellllm::term::run(&command) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("shellllm term: {e}");
+                std::process::exit(shellllm::term::NOT_STARTED)
+            }
+        },
+        Command::Copy { link, print } => copy(&link, print),
         Command::Suggest {
             remote,
             explain,

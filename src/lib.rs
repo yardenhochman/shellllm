@@ -11,4 +11,5 @@ pub mod log;
 pub mod paths;
 pub mod proto;
 pub mod sanitize;
+pub mod term;
 pub mod validate;

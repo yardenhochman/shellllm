@@ -362,6 +362,33 @@ if [[ ${BLE_VERSION-} && ${shellllm_live:-0} != 0 ]] && declare -F ble/util/idle
   blehook keymap_vi_load+='__shellllm_live_keys vi_imap'
 fi
 
+# --- inside `shellllm term`: a link after ble.sh's error mark copies the failure ---
+if [[ ${BLE_VERSION-} && ${SHELLLLM_TERM_PID-} == "$PPID" ]] && declare -F blehook >/dev/null; then
+  __shellllm_term_n=0
+  __shellllm_term_pre() {
+    local c=${1//[$'\a\e\x1f']/ }
+    printf '\e]7733;s\x1f%s\x1f%s\x1f%s\a' "$((++__shellllm_term_n))" \
+      "${PWD//[$'\a\e\x1f']/ }" "${c//$'\n'/$'\x1e'}" >/dev/tty
+  }
+  __shellllm_term_post() {
+    local st=$?
+    printf '\e]7733;e\x1f%s\x1f%s\a' "$__shellllm_term_n" "$st" >/dev/tty
+    return "$st"
+  }
+  __shellllm_term_mark() {
+    local st=$? ret
+    if [[ ${bleopt_exec_errexit_mark-} != *shellllm-copy:* ]]; then
+      ble/edit/marker#get-config exec_errexit_mark
+      __shellllm_term_base=$ret
+    fi
+    bleopt_exec_errexit_mark=$__shellllm_term_base
+    # Stopped by the user (Ctrl-C, Ctrl-Z): not an error to ask about.
+    ((st == 130 || st == 148)) || bleopt_exec_errexit_mark+="  "$'\e]8;;'"shellllm-copy:$PPID/$__shellllm_term_n"$'\e\\\e[2;4m⧉ copy for AI\e[m\e]8;;\e\\'
+    return "$st"
+  }
+  blehook PREEXEC+=__shellllm_term_pre POSTEXEC+=__shellllm_term_post ERREXEC+=__shellllm_term_mark
+fi
+
 # While ble.sh shows a grey suggestion, its own Ctrl-G only hides that: pass the key on.
 if [[ ${BLE_VERSION-} && ${shellllm_key:-\\C-g} == '\C-g' ]] && declare -F blehook >/dev/null; then
   __shellllm_ble_key() { ble-bind -m auto_complete -f C-g auto_complete/cancel-default; }
