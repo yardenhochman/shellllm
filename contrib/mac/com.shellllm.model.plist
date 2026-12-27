@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Local model for shellllm command suggestions (frees its memory after 15 idle minutes).
+     launchd does not expand ~: the README's sed puts the home directory in. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.shellllm.model</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@HOME@/.local/opt/llama.cpp/current/llama-server</string>
+		<string>-m</string>
+		<string>@HOME@/.local/share/llm-models/gemma-4-E4B_q4_0-it.gguf</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8092</string>
+		<string>-ngl</string>
+		<string>99</string>
+		<string>-c</string>
+		<string>6144</string>
+		<string>-np</string>
+		<string>1</string>
+		<string>--reasoning</string>
+		<string>off</string>
+		<string>--sleep-idle-seconds</string>
+		<string>900</string>
+		<string>--cache-ram</string>
+		<string>512</string>
+		<string>--log-verbosity</string>
+		<string>2</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/shellllm-model.log</string>
+</dict>
+</plist>

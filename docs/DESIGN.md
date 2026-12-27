@@ -255,7 +255,7 @@ Two open items for `ask`: exit 130 silently on SIGINT, and consider flushing tty
 
 ### 8.3 zsh and bash
 
-- zsh: ZLE widget on `^G`; `preexec`/`precmd` hooks capture the last command and status. `??` is a `noglob` alias and fills the next buffer with `print -z`.
+- zsh: ZLE widget on `^G`; `preexec`/`precmd` hooks capture the last command and status. `??` is a `noglob` alias and fills the next buffer with `print -z`. Live list and copy: §17.
 - bash (≥ 4): `bind -x` rewriting `READLINE_LINE`. No preexec, so a function prepended to `PROMPT_COMMAND` takes `$?` and the newest history entry. Commands kept out of history (`ignorespace`) leave "last command" pointing at the one before. bash cannot prefill the next prompt, so `??` stashes the answer for Ctrl-G.
 - Both run the not-found handler in a subshell: the suggestion is stashed in a file under `$XDG_STATE_HOME/shellllm`.
 - `install` appends a two-line loader to the rc file and never rewrites the rest of it.
@@ -420,3 +420,22 @@ After a failure ble.sh's mark becomes `[exit 1]  ⧉ copy for AI`, an OSC 8 link
 handler for that scheme runs `shellllm copy`, which reads the failure over a socket in the private runtime directory and
 puts command, exit code, directory, branch, system and the last 200 lines on the clipboard, with secrets masked.
 Needs ble.sh and a terminal with OSC 8 links. A program can print such a link itself; clicking it only copies.
+
+## 17. Live list and copy in zsh, macOS (2026-12-27)
+
+**List.** `line-pre-redraw` notes a changed `BUFFER` and starts one `zselect` timer on a pipe that `zle -F` watches; it
+fires 300 ms after the last change and starts the client the same way. A newer text kills the older client. The list is
+the explanation text of a completion widget (`compadd -x`), which is the only way to draw colours below the line without
+touching `BUFFER` or `POSTDISPLAY`; `zle -R` must follow it. The number keys are bound only while there are candidates,
+so Alt-digit stays a count otherwise.
+
+zsh-autosuggestions keeps the number of its last pipe after closing it and closes that number again later. If our pipe
+got the same number it would be closed under us, so ours is moved off it, and a timer that is long overdue is replaced.
+
+**Copy.** Herdr and tmux already keep the output in memory, and a second pty would hide the shell's processes from
+them. There the link names the pane (`shellllm-copy:<herdr|tmux>/<session|socket>/<pane>/<n>?code=&cwd=&cmd=`) and
+`shellllm copy` reads the pane back (`pane.rs`), from the prompt line with the command to the link's own line.
+Elsewhere zsh sends the same marks to `shellllm term` as bash. Alt-e copies the last failure without a click.
+
+**macOS.** `man` sections are given as `-S 1:8`, `whatis` is replaced by the page's NAME section, the directory of a
+process comes from `proc_pidinfo`, and `/usr/bin/apt` (a Java stub) does not count as a command.

@@ -164,12 +164,12 @@ nu only so far); results are summarized in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Candidates while you type
 
-Needs a local tier (below) and bash. Two ways, both opt-in, set above the shellllm
-line in `~/.bashrc`:
+Needs a local tier (below) and zsh or bash. Opt-in, set above the shellllm line in
+`~/.zshrc` or `~/.bashrc`:
 
 ```sh
-shellllm_live=1    # with ble.sh: candidates appear below the line when you pause
-shellllm_menu=1    # with fzf: Ctrl-G opens a menu under the prompt instead
+shellllm_live=1    # zsh, or bash with ble.sh: candidates appear below the line when you pause
+shellllm_menu=1    # bash with fzf: Ctrl-G opens a menu under the prompt instead
 ```
 
 ```
@@ -179,8 +179,9 @@ Alt-2  sudo pacman -Syu curl
 ```
 
 - **Live** asks only when the line does not look like a command: an unknown first word,
-  or plain words after a known one. Alt-1 to Alt-4 insert a candidate. The shellllm line
-  must come before `ble-attach`.
+  or plain words after a known one. Alt-1 to Alt-4 insert a candidate. In bash the
+  shellllm line must come before `ble-attach`. In zsh it goes after the plugins, and other keys
+  can be set: `shellllm_live_keys=('^[!' '^[@' '^[#' '^[$') shellllm_live_label='Alt-Shift-'`.
 - **The menu** refreshes as you type. Ctrl-G inside it asks the remote tiers, Enter takes a
   candidate, Esc keeps your text.
 - Typing only ever reaches tiers on this machine (`base_url` on loopback). Remote tiers are
