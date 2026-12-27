@@ -142,6 +142,15 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
                 };
                 tiers.push(AnyBackend::Anthropic(Anthropic::new(ac, a)?));
             }
+            BackendKind::ClaudeCli => {
+                tiers.push(AnyBackend::ClaudeCli(
+                    crate::backend::claude_cli::ClaudeCli::new(
+                        t.program.clone().unwrap_or_else(|| "claude".into()),
+                        t.model.clone(),
+                        t.effort.clone(),
+                    ),
+                ));
+            }
             BackendKind::OpenaiCompat => {
                 use crate::backend::openai_compat::{OpenAiCompat, OpenAiCompatConfig};
                 tiers.push(AnyBackend::OpenAiCompat(OpenAiCompat::new(

@@ -2,6 +2,7 @@
 
 pub mod anthropic;
 pub mod auth;
+pub mod claude_cli;
 pub mod mock;
 pub mod openai_compat;
 
@@ -101,6 +102,7 @@ pub trait Backend: Send + Sync {
 pub enum AnyBackend {
     Anthropic(anthropic::Anthropic),
     OpenAiCompat(openai_compat::OpenAiCompat),
+    ClaudeCli(claude_cli::ClaudeCli),
     Mock(mock::Mock),
 }
 
@@ -109,6 +111,7 @@ impl Backend for AnyBackend {
         match self {
             AnyBackend::Anthropic(b) => b.name(),
             AnyBackend::OpenAiCompat(b) => b.name(),
+            AnyBackend::ClaudeCli(b) => b.name(),
             AnyBackend::Mock(b) => b.name(),
         }
     }
@@ -117,6 +120,7 @@ impl Backend for AnyBackend {
         match self {
             AnyBackend::Anthropic(b) => b.complete(prompt).await,
             AnyBackend::OpenAiCompat(b) => b.complete(prompt).await,
+            AnyBackend::ClaudeCli(b) => b.complete(prompt).await,
             AnyBackend::Mock(b) => b.complete(prompt).await,
         }
     }
@@ -125,6 +129,7 @@ impl Backend for AnyBackend {
         match self {
             AnyBackend::Anthropic(b) => b.payload(prompt),
             AnyBackend::OpenAiCompat(b) => b.payload(prompt),
+            AnyBackend::ClaudeCli(b) => b.payload(prompt),
             AnyBackend::Mock(b) => b.payload(prompt),
         }
     }

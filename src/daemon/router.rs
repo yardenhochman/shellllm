@@ -217,6 +217,20 @@ impl Router {
         out
     }
 
+    /// Start slow-to-start backends while an earlier tier is still answering.
+    fn warm_up(&self, req: &Request) {
+        for t in &self.tiers {
+            if let AnyBackend::ClaudeCli(b) = t {
+                let system = prompt::system_prompt(req.shell, &self.ctx);
+                b.warm_up(&if self.redact {
+                    redact::redact(&system)
+                } else {
+                    system
+                });
+            }
+        }
+    }
+
     fn learned(&self, shell: Shell) -> Vec<Example> {
         let Some(db) = self.log_db.as_deref().filter(|p| p.exists()) else {
             return Vec::new();
@@ -275,6 +289,7 @@ impl Router {
                 return;
             }
         }
+        self.warm_up(req);
         let mut seen = std::collections::HashSet::new();
         if who == Suggest::Local {
             let past = self.learned(req.shell);
@@ -424,6 +439,7 @@ impl Router {
                 ..Default::default()
             };
         }
+        self.warm_up(req);
         let start = Instant::now();
         let budget = Duration::from_millis(self.cfg.max_total_ms);
         let mut attempts = Vec::new();

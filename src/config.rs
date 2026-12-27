@@ -60,6 +60,9 @@ pub struct TierConfig {
     /// openai-compat tier; past requests only when `base_url` is loopback.
     #[serde(default)]
     pub examples: usize,
+    /// claude-cli: binary to run (default: `claude`).
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -75,6 +78,8 @@ pub enum ContextLevel {
 pub enum BackendKind {
     Anthropic,
     OpenaiCompat,
+    /// The user's own Claude Code; `program` overrides the binary.
+    ClaudeCli,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -202,6 +207,7 @@ impl TierConfig {
             extra: None,
             context: ContextLevel::Full,
             examples: 0,
+            program: None,
         }
     }
 
@@ -282,7 +288,7 @@ impl Config {
                         bail!("tier {i}: output = \"json\" is only supported for anthropic");
                     }
                 }
-                BackendKind::Anthropic => {
+                BackendKind::Anthropic | BackendKind::ClaudeCli => {
                     if t.temperature.is_some()
                         || t.extra.is_some()
                         || t.api_key_env.is_some()
