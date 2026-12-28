@@ -407,6 +407,12 @@ what this exact line will do. `daemon/explain.rs`:
 - The tool's own description is not shown next to arguments: "fast package manager" does not say what
   `pnpm -g upgrade` will do. It is the fallback for a bare command or a subcommand with its own page; otherwise,
   and for tools nobody described (a model would guess from the name), only the name is shown.
+- The word after the tool must be a command it has (`validate/subcommands.rs`), or a model explains `codex upgrade` as if
+  it existed. A few well-known tools (`LISTS`) are asked with `--help`, or their own listing command, cached five minutes;
+  this is the only place where a typed tool runs, never with what was typed except a doubtful word before `--help`
+  (some commands are unlisted). Not in the list: tldr and man pages can confirm, not deny, and without either there is
+  no mark. A missing command is a problem, with the nearest real one as Alt-1. A tool that takes a prompt says so.
+- The line that just failed gets its exit code instead of a check mark.
 - Certain mistakes come instead: an unknown command later in the line, an option the man page lacks (never the
   word being typed), a mise shim with no active version, a self-update of a tool that mise or Homebrew owns, with the right command as Alt-1.
 

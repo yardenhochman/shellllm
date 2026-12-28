@@ -339,3 +339,47 @@ async fn explain_is_one_line_about_the_whole_command_from_local_tiers() {
     );
     assert!(cloud_seen.lock().unwrap().is_empty());
 }
+
+fn local_router(answer: &str) -> Router {
+    router(vec![mock(&[answer])]).with_policies(vec![TierPolicy {
+        local: true,
+        ..Default::default()
+    }])
+}
+
+#[tokio::test]
+async fn a_subcommand_that_does_not_exist_is_never_confirmed() {
+    let answer = "Push local commits to the origin remote.";
+    let problem = |s: &str| ("problem".to_string(), s.to_string());
+    let better = |s: &str| ("try".to_string(), s.to_string());
+    for (typed, fixed) in [
+        ("git pusj origin", "git push origin"),
+        // Not finished, but no command starts like this.
+        ("git pusj", "git push"),
+        ("cd /tmp && git pusj origin", "cd /tmp && git push origin"),
+    ] {
+        assert_eq!(
+            explained(&local_router(answer), typed).await,
+            [problem("git has no command “pusj”"), better(fixed)],
+            "{typed}"
+        );
+    }
+    // Could still become `push`.
+    assert_eq!(explained(&local_router(answer), "git pus").await, []);
+    let ok = explained(&local_router(answer), "git push origin").await;
+    assert_eq!(ok[0].0, "ok");
+}
+
+#[tokio::test]
+async fn the_line_that_just_failed_is_not_confirmed() {
+    let mut q = req(Shell::Zsh);
+    q.buffer = "ls -l /nowhere".into();
+    q.last_cmd = Some("ls -l /nowhere ".into());
+    for (code, source) in [(2, "problem"), (0, "ok"), (130, "ok")] {
+        q.exit_code = Some(code);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let r = local_router("Lists /nowhere in long format.");
+        r.suggest(&q, Suggest::Explain, tx).await;
+        assert_eq!(rx.recv().await.unwrap().source, source, "exit {code}");
+    }
+}

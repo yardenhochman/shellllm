@@ -299,7 +299,12 @@ __shellllm_live_tick() {
   __shellllm_live_at=0
   local text=$BUFFER w IFS=$' \t\n'
   local -a flag names
-  __shellllm_live_wants $text || flag=(--explain)
+  if ! __shellllm_live_wants $text; then
+    flag=(--explain)
+    # The line that just failed gets no check mark.
+    [[ $text != "${__shellllm_last_cmd-}" ]] ||
+      flag+=(--exit-code ${__shellllm_status:-0} --last-cmd "$text")
+  fi
   # Shell functions among the words: the daemon cannot know them.
   for w in ${=text}; do
     (( ${+functions[$w]} )) && names+=($w)

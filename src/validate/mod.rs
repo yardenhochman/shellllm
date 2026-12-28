@@ -4,6 +4,7 @@
 pub mod binaries;
 pub mod danger;
 pub mod flags;
+pub mod subcommands;
 pub mod syntax;
 
 /// Outcome of the objective validators for one answer.

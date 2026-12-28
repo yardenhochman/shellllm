@@ -137,6 +137,10 @@ impl ManPages {
         text
     }
 
+    pub async fn exists(&self, name: &str) -> bool {
+        self.page(name).await.is_some()
+    }
+
     /// Options used in `cmd` that the tool's man page does not mention.
     /// Only POSIX-style options are understood, so nushell is not checked.
     pub async fn unknown(&self, cmd: &str, shell: Shell, builtins: &[String]) -> Vec<String> {

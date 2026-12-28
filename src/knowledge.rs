@@ -169,6 +169,28 @@ impl Tldr {
         })
     }
 
+    /// A page or an example shows `tool word`.
+    pub fn has_command(&self, tool: &str, word: &str) -> bool {
+        self.pages.contains_key(&format!("{tool} {word}"))
+            || self.pages.get(tool).is_some_and(|(_, examples)| {
+                let shows = |e: &Example| {
+                    let mut w = e.command.split_whitespace();
+                    w.next() == Some(tool) && w.next() == Some(word)
+                };
+                examples.iter().any(shows)
+            })
+    }
+
+    /// Is the word after `tool` a command? Then some have a page of their own.
+    pub fn has_commands(&self, tool: &str) -> bool {
+        self.pages.keys().any(|title| {
+            title
+                .strip_prefix(tool)
+                .and_then(|t| t.strip_prefix(' '))
+                .is_some_and(|t| t.starts_with(|c: char| c.is_ascii_lowercase()))
+        })
+    }
+
     /// Best `n` examples whose commands are all installed, at most two per tool.
     pub fn search(&self, query: &str, n: usize, resolver: &Resolver) -> Vec<Example> {
         let mut scores: HashMap<usize, f32> = HashMap::new();

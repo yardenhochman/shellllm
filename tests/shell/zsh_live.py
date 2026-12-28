@@ -319,7 +319,7 @@ command_not_found_handler() { print -r -- $1 >> $HOME/calls; return 127 }""")
 pool = ThreadPoolExecutor()
 extras = [pool.submit(f) for f in (keys, state, many, small, rows, modes, loading)]
 
-settle(1.5)
+settle(4)  # eight shells start at once
 type_("echo hi there")
 check("a command that exists is explained", text().endswith("PROMPT> echo hi there\n✓ tool: does 100% of echo hi there"))
 check("in green", screen.buffer[screen.cursor.y + 1][0].fg == "green")
@@ -379,6 +379,15 @@ check("real arguments are explained", len(calls()) == n + 1 and "--explain" in c
 clear()
 type_("myfunc a")
 check("shell functions are named to the daemon", lines("names")[-1:] == ["myfunc"])
+clear()
+check("a line that has not failed is asked about without an exit code", "--exit-code" not in calls()[-1])
+type_("ls /no-such-dir\r", 0.6)
+type_("ls /no-such-dir")
+check("the line that just failed is asked about with its exit code",
+      "--exit-code" in calls()[-1] and "--last-cmd ls /no-such-dir" in calls()[-1] and "--exit-code 0" not in calls()[-1])
+clear()
+type_("ls /no-such-dir -l")
+check("but not a changed one", "--exit-code" not in calls()[-1])
 clear()
 type_("bash upgrade")
 check("a problem comes with a better command", "✗ not like this\nAlt-1  echo better" in text())

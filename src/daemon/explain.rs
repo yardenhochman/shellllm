@@ -14,6 +14,7 @@ use crate::installed;
 use crate::knowledge::Example;
 use crate::proto::{Request, Shell, Suggestion};
 use crate::validate::binaries::commands;
+use crate::validate::subcommands::{Found, corrected};
 use crate::validate::{danger, flags};
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -26,6 +27,9 @@ Reply with one plain sentence of at most 14 words that says what this exact line
 starting with a verb. Name the files, hosts or packages it uses. No markdown, no advice.
 If the line is unfinished or you do not know an option or subcommand in it, reply only: ?
 ";
+
+/// Exit codes of a command that was stopped by its user: Ctrl-C, Ctrl-Z.
+const STOPPED: &[i32] = &[130, 146, 148];
 
 fn line(source: &str, text: impl Into<String>, tags: Vec<String>) -> Suggestion {
     Suggestion {
@@ -220,6 +224,51 @@ impl Router {
             return;
         }
 
+        // A model would explain a command that does not exist, too.
+        let open = !req.buffer.ends_with(char::is_whitespace);
+        let mut known = None;
+        for (i, stage) in stages.iter().enumerate() {
+            let stage = expanded(stage, &req.aliases).unwrap_or_else(|| stage.clone());
+            let open = open && i + 1 == stages.len();
+            let found = self
+                .subcommands
+                .find(&stage, open, &req.cwd, &self.tldr, &self.man)
+                .await;
+            match found {
+                Found::Nothing => {}
+                Found::Known(about) => {
+                    if i == 0 {
+                        known = about;
+                    }
+                }
+                Found::Unsure => return, // no mark at all
+                Found::Text(name) => {
+                    if stages.len() == 1 {
+                        let says = format!("starts {tool} with this as its {name}");
+                        let _ = tx.send(line("ok", says, vec![])).await;
+                        return;
+                    }
+                }
+                Found::Missing { tool, word, better } => {
+                    let why = format!("{tool} has no command “{word}”");
+                    let _ = tx.send(line("problem", why, vec![])).await;
+                    if let Some(c) = better.and_then(|b| corrected(text, &tool, &word, &b)) {
+                        let _ = tx.send(line("try", c, vec![])).await;
+                    }
+                    return;
+                }
+            }
+        }
+        if let Some(code) = req.exit_code
+            && code != 0
+            && !STOPPED.contains(&code)
+            && req.last_cmd.as_deref().is_some_and(|c| c.trim() == text)
+        {
+            let why = format!("this just ended with exit code {code}");
+            let _ = tx.send(line("problem", why, vec![])).await;
+            return;
+        }
+
         let real = expanded(words, &req.aliases);
         let page = real
             .as_ref()
@@ -245,10 +294,22 @@ impl Router {
             Some(w) if stages.len() == 1 => w.join(" "),
             _ => text.to_string(),
         };
+        let about = match &known {
+            Some(k) => format!("{about} This command: {k}"),
+            None => about,
+        };
         let examples = page.map_or(&[][..], |(_, _, ex)| ex);
         let bare = stages.len() == 1 && words.len() == 1;
         let says = match documented(&shown, examples) {
             Some(s) => Some(s),
+            // `codex update`: the tool's own words for it.
+            None if stages.len() == 1
+                && known.is_some()
+                && words.len() <= 3
+                && !shown.contains('-') =>
+            {
+                known.as_deref().map(|k| shortened(k, NOTE_MAX))
+            }
             // About a tool nobody described, a model would only guess from its name.
             None if about.is_empty() || bare => None,
             None => self.sentence(&shown, &about, examples).await,

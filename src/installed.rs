@@ -13,7 +13,7 @@ const FILLER: &[&str] = &[
     "version", "את",
 ];
 /// Their `update` updates something else (packages, dependencies), not themselves.
-const UPDATES_OTHERS: &[&str] = &[
+pub const UPDATES_OTHERS: &[&str] = &[
     "brew",
     "bun",
     "cargo",

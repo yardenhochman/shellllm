@@ -284,6 +284,9 @@ __shellllm_live_idle() {
     :
   elif __shellllm_live_known "$text"; then
     flag=(--explain)
+    # The line that just failed gets no check mark.
+    [[ $text != "${__shellllm_last_cmd-}" ]] ||
+      flag+=(--exit-code "${__shellllm_status:-0}" --last-cmd "$text")
   else
     __shellllm_live_text=$text
     __shellllm_live_stop

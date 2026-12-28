@@ -17,6 +17,7 @@ use crate::proto::{Attempt, Request, Response, Shell, Suggest, Suggestion, VERSI
 use crate::sanitize::sanitize_command;
 use crate::validate::binaries::{Resolver, shell_builtins};
 use crate::validate::flags::ManPages;
+use crate::validate::subcommands::Subcommands;
 use crate::validate::syntax::{self, Syntax};
 use crate::validate::{Verdict, danger};
 
@@ -54,6 +55,7 @@ pub struct Router {
     pub(super) tldr: Tldr,
     log_db: Option<std::path::PathBuf>,
     pub(super) man: ManPages,
+    pub(super) subcommands: Subcommands,
     pub(super) tiers: Vec<AnyBackend>,
     cfg: RouterConfig,
     ctx: ContextConfig,
@@ -98,6 +100,7 @@ impl Router {
             tldr: Tldr::default(),
             log_db: None,
             man: ManPages::default(),
+            subcommands: Subcommands::default(),
             tiers,
             cfg,
             ctx: ContextConfig::default(),
